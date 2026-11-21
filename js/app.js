@@ -1,7 +1,7 @@
 /* Interfaz. Toda la lógica de negocio está en core.js; aquí solo se dibuja y se leen formularios. */
 (function () {
   'use strict';
-  const C = self.Core, CAT = self.CATALOGO;
+  const C = self.Core, CAT = self.CATALOGO, FIJAS = self.FIJAS || [];
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n) => n == null ? '—' : (Math.round(n * 100) / 100).toLocaleString('es-CL');
@@ -9,6 +9,10 @@
   const P = { eventos: [], dev: '', user: '', tab: 'inicio', msg: null, edit: null, anular: null, tipo: 'Salida', sel: { reg: '', conteo: '', tiempos: '' }, ultExport: 0, instalar: null, scanOk: false, ult: '', envio: '', sync: { cfg: null, enviados: new Set(), desde: 0, estado: 'off', ult: 0, ocupado: false, error: '' } };
   let ST = null;
 
+  /* Ubicación fija (js/ubicaciones.js) y, si falta, la que se cargó en parámetros. */
+  const ubic = (cod) => (self.UBIC && self.UBIC[cod]) || (ST && ST.cfg[cod] && ST.cfg[cod].ubic) || '';
+  const caja = (cod) => { const u = ubic(cod); return u ? 'CAJA ' + u : 'sin ubicación'; };
+  const dondeHtml = (verbo, cod) => cod ? `<div class="msg ok" role="status" style="font-size:18px">${esc(verbo)} <b>${esc(caja(cod))}</b></div>` : '';
   const nuevoId = () => P.dev + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const recalcular = () => { ST = C.build(CAT, P.eventos); };
   async function registrar(e) {
@@ -63,7 +67,17 @@
     ${P.scanOk ? `<button type="button" class="btn sec" data-act="scan" data-id="${id}" aria-label="Escanear con la cámara">Escanear</button>` : ''}</div>
     <label for="${id}-s">o elija de la lista</label>
     <select id="${id}-s"><option value="">Elegir insumo…</option>${CAT.map(x => `<option value="${esc(x.cod)}"${x.cod === valor ? ' selected' : ''}>${esc(x.cod)} · ${esc(x.desc.slice(0, 50))}</option>`).join('')}</select>
-    ${c ? `<div class="chosen"><b>${esc(c.cod)}</b> ${esc(c.desc)}<br><span class="muted">Ubicación: ${esc(ST.cfg[c.cod].ubic || 'sin asignar')} · Saldo: <b>${fmt(C.saldo(ST, c.cod))} ${esc(ST.cfg[c.cod].uni)}</b></span></div>` : ''}`;
+    ${c ? `<div class="chosen"><b>${esc(c.cod)}</b> ${esc(c.desc)}<br><span class="muted">Ubicación: <b>${esc(caja(c.cod))}</b> · Saldo: <b>${fmt(C.saldo(ST, c.cod))} ${esc(ST.cfg[c.cod].uni)}</b></span></div>` : ''}`;
+  }
+  /* ---------- buscador de ubicación (insumos del piloto + insumos de ubicación fija) ---------- */
+  const norm = (t) => String(t == null ? '' : t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  function resBusq(q) {
+    const w = norm(q).split(/\s+/).filter(Boolean); if (!w.length) return '<p class="muted">Escriba parte del nombre o del código. Ej.: guantes, jeringa, 222-5854.</p>';
+    const ok = (txt) => { const t = norm(txt); return w.every((x) => t.includes(x)); };
+    const a = CAT.filter((c) => ok(c.cod + ' ' + c.desc + ' ' + (ubic(c.cod) ? 'caja ' + ubic(c.cod) : ''))).map((c) => `<tr class="click" tabindex="0" data-act="edit" data-cod="${esc(c.cod)}"><td class="d"><b>${esc(c.desc)}</b><br><span class="code muted">${esc(c.cod)}</span></td><td class="code"><b>${esc(caja(c.cod))}</b></td><td class="n">${fmt(C.saldo(ST, c.cod))} ${esc(ST.cfg[c.cod].uni)}</td></tr>`);
+    const b = FIJAS.filter((f) => ok(f.desc + ' ' + f.ubic + ' ' + (f.claves || '') + ' ' + (f.nota || ''))).map((f) => `<tr><td class="d"><b>${esc(f.desc)}</b><br><span class="muted">${esc(f.nota || 'Ubicación fija')}</span></td><td><b>${esc(f.ubic)}</b></td><td class="n"><span class="pill na">Ubic. fija</span></td></tr>`);
+    const n = a.length + b.length; if (!n) return '<p class="muted">Sin resultados. Pruebe con otra palabra.</p>';
+    return `<div class="tw"><table><thead><tr><th>Insumo</th><th>Dónde está</th><th class="n">Saldo</th></tr></thead><tbody>${b.concat(a).join('')}</tbody></table></div>`;
   }
   function elegir(vista, cod) { P.sel[vista] = cod; render(); const f = $('#f-cant'); if (f) f.focus(); }
 
@@ -78,9 +92,10 @@
     <div class="tile"><small>Tiempo de búsqueda (KPI3)</small><strong class="${r.kpi3 == null ? '' : r.kpi3 <= C.META.kpi3 ? 'g' : 'r'}">${r.kpi3 == null ? '—' : fmt(r.kpi3) + ' min'}</strong><span>Antes ${fmt(r.kpi3Antes)} min · meta ≤ 2,0</span></div>
     <div class="tile"><small>Alertas de stock</small><strong>${r.alertas}</strong><span>${r.alertas ? 'Reponer o sobre el máximo' : 'Sin alertas'}</span></div>
     <div class="tile"><small>Movimientos</small><strong>${nMov}</strong><span>En este celular</span></div></div>
+    <div class="card"><h2 style="margin-top:0">Buscar ubicación</h2><label for="b-q">Insumo o código</label><input type="search" id="b-q" value="${esc(P.bq || '')}" placeholder="Ej.: guantes de látex" autocomplete="off" autocapitalize="off"><div id="b-res">${resBusq(P.bq || '')}</div></div>
     <h2>Saldo por insumo</h2><p class="muted">Toque un insumo para ver sus lotes y editar ubicación y parámetros.</p>
     <div class="tw"><table><thead><tr><th>Código</th><th>Descripción</th><th>Ubicación</th><th class="n">Saldo</th><th class="n">Reorden</th><th class="n">Máx.</th><th>Estado</th><th>Conteo</th></tr></thead><tbody>
-    ${r.filas.map(f => `<tr class="click" tabindex="0" data-act="edit" data-cod="${esc(f.cod)}"><td class="code">${esc(f.cod)}</td><td class="d">${esc(f.desc)}</td><td class="code">${esc(f.c.ubic || '—')}</td><td class="n"><b>${fmt(f.sal)}</b></td><td class="n">${fmt(f.ro)}</td><td class="n">${fmt(f.c.max)}</td><td>${pill(f.est)}</td><td>${f.rc ? (f.rc.ok ? '<span class="pill ok">Coincide</span>' : `<span class="pill bad">${f.rc.dif > 0 ? '+' : ''}${fmt(f.rc.dif)}</span>`) : '<span class="pill na">Sin conteo</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+    ${r.filas.map(f => `<tr class="click" tabindex="0" data-act="edit" data-cod="${esc(f.cod)}"><td class="code">${esc(f.cod)}</td><td class="d">${esc(f.desc)}</td><td class="code"><b>${esc(ubic(f.cod) || '—')}</b></td><td class="n"><b>${fmt(f.sal)}</b></td><td class="n">${fmt(f.ro)}</td><td class="n">${fmt(f.c.max)}</td><td>${pill(f.est)}</td><td>${f.rc ? (f.rc.ok ? '<span class="pill ok">Coincide</span>' : `<span class="pill bad">${f.rc.dif > 0 ? '+' : ''}${fmt(f.rc.dif)}</span>`) : '<span class="pill na">Sin conteo</span>'}</td></tr>`).join('')}</tbody></table></div>`;
     if (r.venc.length) h += `<h2>Lotes que vencen en 60 días o menos</h2><div class="tw"><table><thead><tr><th>Código</th><th>Lote</th><th>Vence</th><th class="n">Cantidad</th><th class="n">Días</th></tr></thead><tbody>${r.venc.map(v => `<tr><td class="code">${esc(v.cod)}</td><td>${esc(v.lote || '—')}</td><td>${esc(v.venc)}</td><td class="n">${fmt(v.cant)}</td><td class="n">${v.dias < 0 ? '<span class="pill bad">Vencido</span>' : v.dias}</td></tr>`).join('')}</tbody></table></div>`;
     if (P.edit) h += formEditar(P.edit);
     h += `<h2>Últimos movimientos</h2>${tablaMov(ST.vivos.filter(e => e.tipo !== 'Búsqueda').slice(-10).reverse(), true)}`;
@@ -91,7 +106,7 @@
     const c = ST.cfg[cod], ci = CAT.find(x => x.cod === cod), ls = C.lotes(ST, cod).filter(l => l.cant !== 0);
     return `<div class="card" id="editar"><h2 style="margin-top:0">${esc(cod)}</h2><p>${esc(ci.desc)}</p>
     ${ls.length ? `<div class="tw"><table><thead><tr><th>Lote</th><th>Vence</th><th class="n">Saldo</th></tr></thead><tbody>${ls.map(l => `<tr><td>${esc(l.lote || '(sin lote)')}</td><td>${esc(l.venc || '—')}</td><td class="n">${fmt(l.cant)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Sin existencias registradas.</p>'}
-    <label for="e-ub">Ubicación (MACROZONA-SECCIÓN-ESTANTERÍA-NIVEL-POSICIÓN)</label><input type="text" id="e-ub" value="${esc(c.ubic)}" placeholder="Ej.: M1-S222-E01-N2-P03">
+    <label for="e-ub">Ubicación (MACROZONA-SECCIÓN-ESTANTERÍA-NIVEL-POSICIÓN)</label><input type="text" id="e-ub" value="${esc(ubic(cod))}" placeholder="Ej.: A-1"><p class="muted">La ubicación oficial viene de la bodega (caja A-1 a A-9) y es la que muestra la app.</p>
     <div class="row"><div><label for="e-un">Unidad</label><input type="text" id="e-un" value="${esc(c.uni)}"></div><div><label for="e-in">Saldo inicial (sin lote)</label><input type="number" inputmode="decimal" id="e-in" value="${c.ini || 0}" min="0" step="any"></div></div>
     <div class="row"><div><label for="e-mi">Stock mínimo</label><input type="number" inputmode="decimal" id="e-mi" value="${c.min == null ? '' : c.min}" min="0" step="any"></div><div><label for="e-ma">Stock máximo</label><input type="number" inputmode="decimal" id="e-ma" value="${c.max == null ? '' : c.max}" min="0" step="any"></div></div>
     <div class="row"><div><label for="e-co">Consumo diario promedio</label><input type="number" inputmode="decimal" id="e-co" value="${c.cons == null ? '' : c.cons}" min="0" step="any"></div><div><label for="e-pl">Plazo de reposición (días)</label><input type="number" inputmode="numeric" id="e-pl" value="${c.plazo == null ? '' : c.plazo}" min="0"></div></div>
@@ -100,7 +115,7 @@
   }
   function tablaMov(a, conAnular) {
     if (!a.length) return '<p class="muted">Aún no hay movimientos.</p>';
-    return `<div class="tw"><table><thead><tr><th>Fecha</th><th>Código</th><th>Tipo</th><th class="n">Cant.</th><th>Lote</th><th>Responsable</th>${conAnular ? '<th></th>' : ''}</tr></thead><tbody>${a.map(m => `<tr><td>${esc(m.fecha)}</td><td class="code">${esc(m.cod)}</td><td>${esc(m.tipo)}</td><td class="n">${fmt(m.cant)}</td><td>${esc(m.lote || '')}</td><td>${esc(m.resp)}</td>${conAnular ? `<td><button class="btn link" data-act="anular" data-id="${esc(m.id)}">Anular</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+    return `<div class="tw"><table><thead><tr><th>Fecha</th><th>Código</th><th>Ubicación</th><th>Tipo</th><th class="n">Cant.</th><th>Lote</th><th>Factura / doc.</th><th>Responsable</th>${conAnular ? '<th></th>' : ''}</tr></thead><tbody>${a.map(m => `<tr><td>${esc(m.fecha)}</td><td class="code">${esc(m.cod)}</td><td class="code">${esc(ubic(m.cod))}</td><td>${esc(m.tipo)}</td><td class="n">${fmt(m.cant)}</td><td>${esc(m.lote || '')}</td><td>${esc(m.doc || '')}</td><td>${esc(m.resp)}</td>${conAnular ? `<td><button class="btn link" data-act="anular" data-id="${esc(m.id)}">Anular</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
   }
   function formAnular(id) {
     const m = ST.evs.find(e => e.id === id); if (!m) return '';
@@ -114,10 +129,11 @@
     const fe = cod && t === 'Salida' ? C.fefo(ST, cod) : [];
     let h = msgHtml() + `<div class="card"><label>Tipo de movimiento</label><div class="seg" role="group">${T.map(x => `<button type="button" aria-pressed="${x === t}" data-act="tipo" data-t="${x}">${x === 'Devolución' ? 'Devolución de servicio' : x}</button>`).join('')}</div>
     ${selector('reg', cod)}
+    ${dondeHtml({ Ingreso: 'Guardar en', Salida: 'Retirar de', 'Devolución': 'Devolver a', Ajuste: 'Ubicación:' }[t], cod)}
     <div class="row"><div><label for="f-cant">${t === 'Ajuste' ? 'Cantidad (use − para restar)' : 'Cantidad'}</label><input type="number" id="f-cant" inputmode="decimal" step="any"></div><div><label for="f-fecha">Fecha</label><input type="date" id="f-fecha" value="${C.hoyISO()}"></div></div>`;
     if (t === 'Salida' && cod) h += `<label for="f-lote">Lote (el primero en vencer va primero)</label><select id="f-lote">${fe.map((l, i) => `<option value="${esc(l.lote)}">${esc(l.lote || '(sin lote)')} · vence ${esc(l.venc || 'sin fecha')} · hay ${fmt(l.cant)}${i === 0 ? ' · sugerido' : ''}</option>`).join('') || '<option value="">Sin stock</option>'}</select>`;
     if (t === 'Ingreso' || t === 'Devolución') h += `<div class="row"><div><label for="f-lote">Lote${t === 'Devolución' ? '' : ' (opcional)'}</label><input type="text" id="f-lote" autocapitalize="characters"></div><div><label for="f-venc">Vencimiento${t === 'Devolución' ? '' : ' (opcional)'}</label><input type="date" id="f-venc"></div></div>`;
-    h += `<div class="row"><div><label for="f-doc">${t === 'Devolución' ? 'Memo o correo del servicio' : 'Documento o solicitud'}</label><input type="text" id="f-doc" placeholder="N.º"></div><div><label for="f-resp">Responsable</label><input type="text" id="f-resp" value="${esc(P.user)}" placeholder="Su nombre"></div></div>`;
+    h += `<div class="row"><div><label for="f-doc">${t === 'Devolución' ? 'Memo o correo del servicio' : t === 'Ingreso' ? 'N.º de factura (obligatorio)' : 'Documento o solicitud'}</label><input type="text" id="f-doc" placeholder="${t === 'Ingreso' ? 'N.º de la factura del proveedor' : 'N.º'}" autocomplete="off"></div><div><label for="f-resp">Responsable</label><input type="text" id="f-resp" value="${esc(P.user)}" placeholder="Su nombre"></div></div>`;
     if (t === 'Devolución') h += `<label for="f-ver">El jefe de bodega verificó cantidad, lote y vencimiento contra lo informado</label><select id="f-ver"><option value="">Elegir…</option><option value="si">Sí, coincide</option><option value="no">No coincide</option></select><label for="f-aut">Autorizado por (jefe de bodega)</label><input type="text" id="f-aut">`;
     h += `<label for="f-obs">Observación${t === 'Ajuste' ? ' (obligatoria)' : ''}</label><input type="text" id="f-obs"><div id="f-err"></div>
     <div class="btns"><button class="btn" data-act="guardar-mov">Registrar ${t === 'Devolución' ? 'devolución' : t.toLowerCase()}</button></div></div>`;
@@ -126,11 +142,11 @@
   function vConteo() {
     const r = C.resumen(ST), cod = P.sel.conteo;
     const cont = ST.vivos.filter(e => e.tipo === 'Conteo').slice(-10).reverse();
-    return msgHtml() + `<div class="card"><p class="muted">Cuente el insumo físicamente y digite lo que hay. Se compara con el saldo de la planilla; coincide si la diferencia es de ±2 % o menos (KPI1).</p>${selector('conteo', cod)}
+    return msgHtml() + `<div class="card">${dondeHtml('Contar en', cod)}<p class="muted">Cuente el insumo físicamente y digite lo que hay. Se compara con el saldo de la planilla; coincide si la diferencia es de ±2 % o menos (KPI1).</p>${selector('conteo', cod)}
     <div class="row"><div><label for="f-cant">Conteo físico</label><input type="number" id="f-cant" inputmode="decimal" min="0" step="any"></div><div><label for="f-resp">Responsable</label><input type="text" id="f-resp" value="${esc(P.user)}"></div></div>
     <label for="f-obs">Observación</label><input type="text" id="f-obs"><div id="f-err"></div><div class="btns"><button class="btn" data-act="guardar-conteo">Guardar conteo</button></div></div>
     <div class="tiles"><div class="tile"><small>Contados</small><strong>${r.contados} de ${CAT.length}</strong></div><div class="tile"><small>Coinciden (±2 %)</small><strong>${r.coinciden}</strong></div><div class="tile"><small>KPI1</small><strong>${r.kpi1 == null ? '—' : Math.round(r.kpi1 * 100) + ' %'}</strong><span>Meta ≥ 95 %</span></div></div>
-    <h2>Conteos recientes</h2>${cont.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th>Código</th><th class="n">Saldo planilla</th><th class="n">Conteo</th><th class="n">Dif.</th><th>Resultado</th></tr></thead><tbody>${cont.map(e => { const x = C.resultadoConteo(ST, e); return `<tr><td>${esc(e.fecha)}</td><td class="code">${esc(e.cod)}</td><td class="n">${fmt(x.sp)}</td><td class="n">${fmt(e.cant)}</td><td class="n">${x.dif > 0 ? '+' : ''}${fmt(x.dif)}</td><td>${x.ok ? '<span class="pill ok">Coincide</span>' : '<span class="pill bad">No coincide</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted">Aún no hay conteos.</p>'}`;
+    <h2>Conteos recientes</h2>${cont.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th>Código</th><th>Ubicación</th><th class="n">Saldo planilla</th><th class="n">Conteo</th><th class="n">Dif.</th><th>Resultado</th></tr></thead><tbody>${cont.map(e => { const x = C.resultadoConteo(ST, e); return `<tr><td>${esc(e.fecha)}</td><td class="code">${esc(e.cod)}</td><td class="code">${esc(ubic(e.cod))}</td><td class="n">${fmt(x.sp)}</td><td class="n">${fmt(e.cant)}</td><td class="n">${x.dif > 0 ? '+' : ''}${fmt(x.dif)}</td><td>${x.ok ? '<span class="pill ok">Coincide</span>' : '<span class="pill bad">No coincide</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted">Aún no hay conteos.</p>'}`;
   }
   function ahoraLocal() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); }
   function vPedidos() {
@@ -155,26 +171,28 @@
   }
   function vBusqueda() {
     const r = C.resumen(ST), cod = P.sel.tiempos, k = r.kpi3;
-    return msgHtml() + `<div class="card"><p class="muted">Mida cuántos minutos tardó en encontrar el insumo desde que recibió la solicitud (KPI3). Meta: 2,0 minutos o menos.</p>${selector('tiempos', cod)}
+    return msgHtml() + `<div class="card"><p class="muted">Mida cuántos minutos tardó en encontrar el insumo desde que recibió la solicitud (KPI3). Meta: 2,0 minutos o menos.</p>${selector('tiempos', cod)}${dondeHtml('Buscar en', cod)}
     <div class="row"><div><label for="f-cant">Minutos</label><input type="number" id="f-cant" inputmode="decimal" min="0" step="any"></div><div><label for="f-resp">Responsable</label><input type="text" id="f-resp" value="${esc(P.user)}"></div></div><div id="f-err"></div>
     <div class="btns"><button class="btn" data-act="guardar-tiempo">Guardar tiempo</button></div></div>
     <div class="tiles"><div class="tile"><small>Promedio actual</small><strong>${k == null ? '—' : fmt(k) + ' min'}</strong><span>${r.nBusquedas} mediciones</span></div><div class="tile"><small>Promedio antes (26/10)</small><strong>${fmt(r.kpi3Antes)} min</strong></div><div class="tile"><small>Semáforo</small><strong>${k == null ? '—' : k <= 2 ? 'Verde' : k <= 3 ? 'Amarillo' : 'Rojo'}</strong><span>Meta ≤ 2,0 min</span></div></div>
-    <h2>Por insumo</h2><div class="tw"><table><thead><tr><th>Código</th><th>Descripción</th><th class="n">Antes</th><th class="n">Después</th><th>¿Cumple?</th></tr></thead><tbody>${CAT.map(c => { const a = ST.vivos.filter(e => e.tipo === 'Búsqueda' && e.cod === c.cod); const p = a.length ? a.reduce((x, e) => x + e.cant, 0) / a.length : null; return `<tr><td class="code">${esc(c.cod)}</td><td class="d">${esc(c.desc)}</td><td class="n">${fmt(c.antes)}</td><td class="n">${fmt(p)}</td><td>${p == null ? '<span class="pill na">Sin medir</span>' : p <= 2 ? '<span class="pill ok">Sí</span>' : '<span class="pill bad">No</span>'}</td></tr>`; }).join('')}</tbody></table></div>`;
+    <h2>Por insumo</h2><div class="tw"><table><thead><tr><th>Código</th><th>Ubicación</th><th>Descripción</th><th class="n">Antes</th><th class="n">Después</th><th>¿Cumple?</th></tr></thead><tbody>${CAT.map(c => { const a = ST.vivos.filter(e => e.tipo === 'Búsqueda' && e.cod === c.cod); const p = a.length ? a.reduce((x, e) => x + e.cant, 0) / a.length : null; return `<tr><td class="code">${esc(c.cod)}</td><td class="code"><b>${esc(ubic(c.cod))}</b></td><td class="d">${esc(c.desc)}</td><td class="n">${c.sinMedir ? '—' : fmt(c.antes)}</td><td class="n">${fmt(p)}</td><td>${p == null ? '<span class="pill na">Sin medir</span>' : p <= 2 ? '<span class="pill ok">Sí</span>' : '<span class="pill bad">No</span>'}</td></tr>`; }).join('')}</tbody></table></div>`;
   }
   function vEtiquetas() {
     return `<div class="noprint"><p class="muted">Cada etiqueta lleva el código del insumo y su ubicación en un código de barras Code 128. Al escanearla, la app reconoce el insumo. Asigne la ubicación en Inicio antes de imprimir. Use la impresora de etiquetas del hospital o una hoja con la opción «Imprimir».</p>
     <div class="btns"><button class="btn" data-act="imprimir">Imprimir etiquetas</button></div></div>
-    <div class="labels">${CAT.map(c => { const u = ST.cfg[c.cod].ubic; const txt = C.textoEtiqueta(c.cod, u); return `<figure class="label">${self.Code128.svg(txt, { module: 2, height: 48, quiet: 12 })}<figcaption><b class="code">${esc(c.cod)}</b> ${u ? `<span class="code">${esc(u)}</span>` : '<span class="muted">sin ubicación</span>'}<br>${esc(c.desc.slice(0, 60))}</figcaption></figure>`; }).join('')}</div>`;
+    <div class="labels">${CAT.map(c => { const u = ubic(c.cod); const txt = C.textoEtiqueta(c.cod, u); return `<figure class="label">${self.Code128.svg(txt, { module: 2, height: 48, quiet: 12 })}<figcaption><b class="code">${esc(c.cod)}</b> ${u ? `<span class="code">${esc(u)}</span>` : '<span class="muted">sin ubicación</span>'}<br>${esc(c.desc.slice(0, 60))}</figcaption></figure>`; }).join('')}</div>`;
   }
   function vDatos() {
     return msgHtml() + `<div class="card"><h2 style="margin-top:0">Mis datos</h2><label for="u-n">Mi nombre</label><input type="text" id="u-n" value="${esc(P.user)}" placeholder="Su nombre"><p class="muted">Los registros quedan guardados en este celular, aunque se cierre la app o no haya internet. Cada movimiento lleva su nombre, la fecha y la hora, y no se puede borrar: un error se corrige con Anular.</p></div>
-    <div class="card"><h2 style="margin-top:0">Enviar mis registros</h2><p class="muted">Al terminar el turno, exporte y entregue el archivo .json a quien consolida. Los .csv se abren en Excel.</p>
-    <div class="btns"><button class="btn" data-act="exp-json">Exportar registros (.json)</button><button class="btn sec" data-act="exp-mov">Movimientos (.csv)</button><button class="btn sec" data-act="exp-sal">Saldo (.csv)</button><button class="btn sec" data-act="exp-lot">Lotes (.csv)</button><button class="btn sec" data-act="exp-ped">Pedidos (.csv)</button></div></div>
+    <div class="card"><h2 style="margin-top:0">Enviar mis registros</h2><p class="muted">El archivo de Excel trae en hojas separadas los movimientos (con N.º de factura), el saldo, los conteos, los tiempos de búsqueda y los pedidos, para cruzarlos con el sistema Sofía. Al terminar el turno, quien no esté conectado a la planilla entrega el .json a quien consolida.</p>
+    <div class="btns"><button class="btn" data-act="exp-xlsx">Exportar todo a Excel (.xlsx)</button><button class="btn sec" data-act="exp-json">Exportar registros (.json)</button><button class="btn sec" data-act="exp-mov">Movimientos (.csv)</button><button class="btn sec" data-act="exp-sal">Saldo (.csv)</button><button class="btn sec" data-act="exp-lot">Lotes (.csv)</button><button class="btn sec" data-act="exp-ped">Pedidos (.csv)</button></div></div>
     <div class="card"><h2 style="margin-top:0">Actualizar con los registros de otros</h2><p class="muted">Quien consolida elige los .json de sus compañeros. Los movimientos repetidos se ignoran y los saldos se recalculan solos.</p>
     <label for="i-f">Archivos .json</label><input type="file" id="i-f" accept=".json,application/json" multiple><div class="btns"><button class="btn" data-act="importar">Importar y actualizar</button></div></div>
     <div class="card"><h2 style="margin-top:0">Cargar parámetros de los 20 insumos</h2><p class="muted">Descargue la plantilla, complétela en Excel (ubicación, saldo inicial, mínimo, máximo, consumo diario y plazo) y súbala aquí. Es más rápido que editar insumo por insumo. La plantilla trae una ubicación sugerida que debe validar la jefatura.</p>
     <div class="btns"><button class="btn sec" data-act="exp-par">Descargar plantilla (.csv)</button></div>
     <label for="p-f">Plantilla completada (.csv)</label><input type="file" id="p-f" accept=".csv,text/csv"><div class="btns"><button class="btn" data-act="imp-par">Cargar parámetros</button></div><div id="p-res"></div></div>
+    <div class="card"><h2 style="margin-top:0">Cargar listado definitivo (20 insumos)</h2><p class="muted">Carga de una vez la unidad, el saldo inicial (saldo del sistema), el mínimo, el máximo, el consumo diario y el plazo de los 20 insumos del piloto. Hágalo en UN solo celular conectado a la planilla y una sola vez; el botón solo registra lo que cambia. Los 4 insumos nuevos quedan sin mínimo, máximo ni consumo hasta completarlos en Inicio.</p>
+    <div class="btns"><button class="btn" data-act="cargar-def">Cargar listado definitivo</button></div><div id="d-res"></div></div>
     <div class="card"><h2 style="margin-top:0">Planilla compartida (tiempo casi real)</h2>
     <p class="muted">Conecta este celular a la planilla de Google del equipo: lo que registre cualquiera aparece en los demás celulares en segundos y todos ven el mismo saldo. Sin internet sigue funcionando y envía después.</p>
     <p><b>Estado:</b> ${!P.sync.cfg ? 'no conectado' : P.sync.estado === 'clave' ? 'clave incorrecta' : P.sync.estado === 'ok' ? 'conectado' + (pendientes() ? ', con ' + pendientes() + ' pendiente(s)' : '') : 'sin conexión, ' + pendientes() + ' pendiente(s)'}</p>
@@ -200,6 +218,7 @@
       t.addEventListener('input', () => { const x = C.leerCodigo(t.value, CAT); if (x) elegir(vista, x.cod); });
       t.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const x = C.leerCodigo(t.value, CAT); if (x) elegir(vista, x.cod); else { aviso('Ese código no está en el catálogo del piloto.', 'bad'); render(); } } });
       s.addEventListener('change', () => elegir(vista, s.value)); }
+    const bq = $('#b-q'); if (bq) bq.addEventListener('input', () => { P.bq = bq.value; $('#b-res').innerHTML = resBusq(P.bq); });
     const u = $('#u-n'); if (u) u.addEventListener('change', async () => { P.user = u.value.trim(); await self.Store.fijarMeta('user', P.user); });
     if (P.edit) { const ed = $('#editar'); ed && ed.scrollIntoView({ block: 'center' }); }
   }
@@ -211,6 +230,26 @@
     if (dl) { try { await dl.save({ filename: nombre, data: texto }); } catch (e) { aviso('No se guardó el archivo.', 'warn'); render(); return; } }
     else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([texto], { type: mime })); a.download = nombre; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
     P.ultExport = Date.now(); await self.Store.fijarMeta('ultExport', P.ultExport); aviso('Archivo generado: ' + nombre, 'ok'); render();
+  }
+
+  /* ---------- un solo Excel con todo ---------- */
+  function hojasExcel() {
+    const D = {}; CAT.forEach((c) => { D[c.cod] = c.desc; }); const r = C.resumen(ST);
+    const anul = new Set(ST.evs.filter((e) => e.tipo === 'Anulación').map((e) => e.ref));
+    const hora = (e) => e.ts ? new Date(e.ts).toLocaleTimeString('es-CL', { hour12: false }) : '';
+    const R2 = (n) => n == null || isNaN(n) ? '' : Math.round(n * 100) / 100;
+    const mov = [['Fecha', 'Hora', 'Tipo', 'Código', 'Ubicación', 'Insumo', 'Cantidad', 'Lote', 'Vence', 'N.º factura / documento', 'Responsable', 'Dispositivo', 'Observación', 'Estado', 'ID']];
+    ST.evs.filter((e) => ['Ingreso', 'Salida', 'Devolución', 'Ajuste', 'Anulación'].includes(e.tipo)).sort((a, b) => (a.ts || 0) - (b.ts || 0)).forEach((e) => mov.push([e.fecha || '', hora(e), e.tipo, e.cod || '', e.cod ? ubic(e.cod) : '', D[e.cod] || '', e.cant == null ? '' : e.cant, e.lote || '', e.venc || '', e.doc || '', e.resp || '', e.dev || '', e.obs || '', e.tipo === 'Anulación' ? 'Anula ' + e.ref : anul.has(e.id) ? 'ANULADO' : 'Vigente', e.id]));
+    const sal = [['Código', 'Insumo', 'Ubicación', 'Unidad', 'Saldo', 'Stock mínimo', 'Punto de reorden', 'Stock máximo', 'Estado']];
+    r.filas.forEach((f) => sal.push([f.cod, f.desc, ubic(f.cod), f.c.uni || '', R2(f.sal), R2(f.c.min), R2(f.ro), R2(f.c.max), { rep: 'Reponer', max: 'Sobre máximo', ok: 'En rango', na: 'Sin parámetros' }[f.est]]));
+    const con = [['Fecha', 'Código', 'Ubicación', 'Insumo', 'Saldo planilla', 'Conteo físico', 'Diferencia', 'Diferencia %', 'Coincide (±2 %)', 'Responsable']];
+    ST.vivos.filter((e) => e.tipo === 'Conteo').forEach((e) => { const x = C.resultadoConteo(ST, e); con.push([e.fecha || '', e.cod, ubic(e.cod), D[e.cod] || '', R2(x.sp), e.cant, R2(x.dif), x.sp ? R2(x.dif / x.sp * 100) : '', x.ok ? 'Sí' : 'No', e.resp || '']); });
+    const bus = [['Fecha', 'Hora', 'Código', 'Ubicación', 'Insumo', 'Minutos', 'Responsable']];
+    ST.vivos.filter((e) => e.tipo === 'Búsqueda').forEach((e) => bus.push([e.fecha || '', hora(e), e.cod, ubic(e.cod), D[e.cod] || '', e.cant, e.resp || '']));
+    const ped = [['Tipo', 'Servicio', 'Llegó la solicitud', 'Salió el despacho', 'Duración (min)', 'Fecha comprometida', 'A tiempo', 'N.º ítems', 'Responsable']];
+    ST.vivos.filter((e) => e.tipo === 'Pedido').forEach((e) => { const min = Math.round((new Date(e.fin) - new Date(e.ini)) / 6e4); ped.push([e.modal === 'Diario' ? 'Solicitud diaria' : 'Pedido semanal', e.serv || '', (e.ini || '').replace('T', ' '), (e.fin || '').replace('T', ' '), isNaN(min) ? '' : min, e.comp || '', e.modal === 'Semanal' ? ((e.fin || '').slice(0, 10) <= e.comp ? 'Sí' : 'No') : '', e.n == null ? '' : e.n, e.resp || '']); });
+    const res = [['Indicador', 'Valor', 'Meta', 'Detalle'], ['KPI1 exactitud del inventario (%)', r.kpi1 == null ? '' : Math.round(r.kpi1 * 100), '≥ 95', r.contados + ' contados, ' + r.coinciden + ' coinciden'], ['KPI2 solicitud diaria (min)', R2(r.kpi2Min), '≤ ' + C.META.kpi2min, r.nDiarias + ' solicitudes'], ['KPI2 pedido semanal (días)', R2(r.kpi2Dias), '≤ ' + C.META.kpi2dias, r.nSemanales + ' pedidos'], ['KPI3 búsqueda (min)', R2(r.kpi3), '≤ 2', r.nBusquedas + ' mediciones; antes ' + R2(r.kpi3Antes)], ['Generado', new Date().toLocaleString('es-CL'), '', 'Dispositivo ' + P.dev + (P.user ? ' · ' + P.user : '')]];
+    return [{ nombre: 'Movimientos', filas: mov }, { nombre: 'Saldo', filas: sal }, { nombre: 'Conteos', filas: con }, { nombre: 'Tiempos búsqueda', filas: bus }, { nombre: 'Pedidos', filas: ped }, { nombre: 'Resumen KPI', filas: res }];
   }
 
   const acciones = {
@@ -249,9 +288,10 @@
       if (t === 'Salida' || t === 'Ingreso' || t === 'Devolución') { m.lote = val('f-lote'); const v = $('#f-venc'); if (v) m.venc = v.value; }
       if (t === 'Devolución') { m.verificada = val('f-ver') === 'si'; m.aut = val('f-aut'); if (!val('f-ver')) return msgErr(['Indique si el jefe de bodega verificó la devolución.']); }
       if (t === 'Salida' && cod) { const fe = ST.cfg[cod] ? C.lotes(ST, cod).find(l => l.lote === m.lote) : null; if (fe && fe.venc) m.venc = fe.venc; }
+      if (t === 'Ingreso' && !m.doc) return msgErr(['Escriba el N.º de factura: la bodega la usa para la trazabilidad del ingreso.']);
       const err = C.validar(ST, m); if (err.length) return msgErr(err);
       P.user = m.resp; await self.Store.fijarMeta('user', P.user);
-      await registrar(m); aviso(`Registrado. Saldo de ${cod}: ${fmt(C.saldo(ST, cod))} ${ST.cfg[cod].uni}.`); P.sel.reg = ''; render();
+      await registrar(m); aviso(`Registrado. Saldo de ${cod}: ${fmt(C.saldo(ST, cod))} ${ST.cfg[cod].uni}. Ubicación: ${caja(cod)}.`); P.sel.reg = ''; render();
     },
     async 'guardar-conteo'() {
       await frescar();
@@ -259,13 +299,13 @@
       const err = C.validar(ST, m); if (err.length) return msgErr(err);
       P.user = m.resp; await self.Store.fijarMeta('user', P.user);
       const e = await registrar(m), x = C.resultadoConteo(ST, e);
-      aviso(x.ok ? 'Conteo guardado: coincide con la planilla.' : `Conteo guardado: no coincide (planilla ${fmt(x.sp)}, físico ${fmt(e.cant)}). Revise los movimientos antes de ajustar.`, x.ok ? 'ok' : 'warn'); P.sel.conteo = ''; render();
+      aviso(x.ok ? 'Conteo guardado: coincide con la planilla.' : `Conteo guardado (${caja(cod)}): no coincide (planilla ${fmt(x.sp)}, físico ${fmt(e.cant)}). Revise los movimientos antes de ajustar.`, x.ok ? 'ok' : 'warn'); P.sel.conteo = ''; render();
     },
     async 'guardar-tiempo'() {
       const cod = P.sel.tiempos, m = { tipo: 'Búsqueda', cod, cant: C.num(val('f-cant')), resp: val('f-resp') };
       const err = C.validar(ST, m); if (err.length) return msgErr(err);
       P.user = m.resp; await self.Store.fijarMeta('user', P.user);
-      await registrar(m); aviso(`Tiempo guardado: ${fmt(m.cant)} min para ${cod}.`); P.sel.tiempos = ''; render();
+      await registrar(m); aviso(`Tiempo guardado: ${fmt(m.cant)} min para ${cod} (${caja(cod)}).`); P.sel.tiempos = ''; render();
     },
     async 'sync-guardar'() {
       const box = $('#sy-res'), bad = (t) => { box.innerHTML = `<div class="msg bad" role="alert">${esc(t)}</div>`; };
@@ -280,6 +320,17 @@
     async 'sync-ahora'() { await sincronizar(); aviso(P.sync.estado === 'ok' ? 'Sincronizado.' : 'No se pudo sincronizar: ' + (P.sync.error || 'sin conexión') + '.', P.sync.estado === 'ok' ? 'ok' : 'warn'); render(); },
     async 'sync-quitar'() { P.sync.cfg = null; P.sync.estado = 'off'; await self.Store.fijarMeta('sync_cfg', null); aviso('Este celular quedó en modo local. Sus registros se conservan.', 'ok'); pintarSync(); render(); },
     'exp-par'() { exportar('plantilla_parametros_' + C.hoyISO() + '.csv', C.csvParametros(ST, true), 'text/csv'); },
+    async 'cargar-def'() {
+      const box = $('#d-res'), bad = (t) => { box.innerHTML = `<div class="msg bad" role="alert">${esc(t)}</div>`; };
+      if (!P.user) return bad('Primero escriba su nombre en Mis datos.');
+      const PR = self.PARAM || {}; let n = 0, sin = 0;
+      for (const cod of Object.keys(PR)) {
+        const c = ST.cfg[cod]; if (!c) continue;
+        const campos = {}; for (const k in PR[cod]) if (PR[cod][k] != null && PR[cod][k] !== c[k]) campos[k] = PR[cod][k];
+        if (Object.keys(campos).length) { await registrar({ tipo: 'Config', cod, campos }); n++; } else sin++;
+      }
+      aviso(n ? `Listado definitivo cargado en ${n} insumo(s)${sin ? ` (${sin} sin cambios)` : ''}.` : 'No había cambios que cargar.', n ? 'ok' : 'warn'); P.tab = 'inicio'; render();
+    },
     async 'imp-par'() {
       const box = $('#p-res'), f = $('#p-f').files[0], bad = (t) => { box.innerHTML = `<div class="msg bad" role="alert">${esc(t)}</div>`; };
       if (!f) return bad('Elija la plantilla completada (.csv).');
@@ -294,6 +345,7 @@
       await self.Store.borrarTodo(); await self.Store.fijarMeta('ultExport', 0); P.eventos = []; P.ultExport = 0; P.sync.enviados = new Set(); P.sync.desde = 0; await self.Store.fijarMeta('sync_enviados', []); await self.Store.fijarMeta('sync_desde', 0); recalcular(); aviso('Este celular quedó en blanco.', 'ok'); P.tab = 'inicio'; render();
     },
     imprimir() { self.print(); },
+    'exp-xlsx'() { exportar(`piloto_HCSBA_${C.hoyISO()}.xlsx`, self.Xlsx.libro(hojasExcel()), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); },
     'exp-json'() { exportar(`registros_${(P.user || P.dev).replace(/\W+/g, '_')}_${C.hoyISO()}.json`, C.paquete(P.eventos, P.dev, P.user), 'application/json'); },
     'exp-mov'() { exportar(`movimientos_${C.hoyISO()}.csv`, C.csvMovimientos(ST), 'text/csv'); },
     'exp-sal'() { exportar(`saldo_${C.hoyISO()}.csv`, C.csvSaldo(ST), 'text/csv'); },
