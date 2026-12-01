@@ -4,7 +4,7 @@
 (function (root) {
   const TIPOS_STOCK = { Ingreso: 1, 'Devolución': 1, Salida: -1, Ajuste: 1 };
   const TOL = 0.02;            // tolerancia del conteo (±2 %), según el informe
-  const META = { kpi1: 0.95, kpi3: 2.0 };
+  const META = { kpi1: 0.95, kpi3: 2.0, kpi2min: 90, kpi2dias: 2 };
   const DIAS_VENC = 60;
 
   const num = (v) => { if (v === null || v === undefined || v === '') return null; const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
@@ -57,13 +57,29 @@
     const venc = [];
     for (const f of filas) for (const l of lotes(st, f.cod)) if (l.venc && l.cant > 0) { const d = diasEntre(hoy, l.venc); if (d <= DIAS_VENC) venc.push({ cod: f.cod, desc: f.desc, lote: l.lote, venc: l.venc, cant: l.cant, dias: d }); }
     venc.sort((a, b) => a.dias - b.dias);
-    return { filas, contados: contados.length, coinciden: coin.length, kpi1: contados.length ? coin.length / contados.length : null, kpi3: prom, kpi3Antes: antes, nBusquedas: bus.length,
+    const ped = st.vivos.filter(e => e.tipo === 'Pedido' && Number.isFinite(Date.parse(e.ini)) && Number.isFinite(Date.parse(e.fin)));
+    const dia = ped.filter(e => e.modal === 'Diario'), sem = ped.filter(e => e.modal === 'Semanal');
+    const minDia = dia.map(e => (Date.parse(e.fin) - Date.parse(e.ini)) / 6e4), diasSem = sem.map(e => (Date.parse(e.fin) - Date.parse(e.ini)) / 864e5);
+    const media = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    const pedidos = { kpi2Min: media(minDia), kpi2Dias: media(diasSem), nDiarias: dia.length, nSemanales: sem.length,
+      diasMedidos: new Set(dia.map(e => String(e.ini).slice(0, 10))).size, semATiempo: sem.filter(e => e.comp && String(e.fin).slice(0, 10) <= e.comp).length };
+    return { ...pedidos, filas, contados: contados.length, coinciden: coin.length, kpi1: contados.length ? coin.length / contados.length : null, kpi3: prom, kpi3Antes: antes, nBusquedas: bus.length,
       alertas: filas.filter(f => f.est === 'rep' || f.est === 'max').length, venc };
   }
 
   /* ---- Validación (devuelve lista de errores; vacía = válido) ---- */
   function validar(st, m) {
     const err = [];
+    if (m.tipo === 'Pedido') {
+      if (!m.serv || !String(m.serv).trim()) err.push('Falta el servicio o área que pide.');
+      if (!m.resp || !String(m.resp).trim()) err.push('Falta el responsable.');
+      const a = Date.parse(m.ini), b = Date.parse(m.fin);
+      if (!Number.isFinite(a)) err.push('Falta la fecha y hora en que llegó la solicitud.');
+      if (!Number.isFinite(b)) err.push('Falta la fecha y hora en que salió el despacho.');
+      if (Number.isFinite(a) && Number.isFinite(b) && b < a) err.push('El despacho no puede salir antes de que llegue la solicitud.');
+      if (m.modal === 'Semanal' && !m.comp) err.push('Falta la fecha comprometida de entrega.');
+      return err;
+    }
     if (!existe(st, m.cod)) err.push('El código no está en el catálogo del piloto.');
     if (!m.resp || !String(m.resp).trim()) err.push('Falta el responsable.');
     if (m.tipo in TIPOS_STOCK || m.tipo === 'Conteo' || m.tipo === 'Búsqueda') {
@@ -90,7 +106,7 @@
   function fusionar(locales, entrantes, catalogoCods) {
     const ids = new Set(locales.map(e => e.id)); const nuevos = []; let repetidos = 0, invalidos = 0;
     for (const e of entrantes) {
-      if (!e || typeof e !== 'object' || !e.id || !e.tipo || !Number.isFinite(e.ts) || (e.tipo !== 'Anulación' && !catalogoCods.includes(e.cod))) { invalidos++; continue; }
+      if (!e || typeof e !== 'object' || !e.id || !e.tipo || !Number.isFinite(e.ts) || (e.tipo !== 'Anulación' && e.tipo !== 'Pedido' && !catalogoCods.includes(e.cod))) { invalidos++; continue; }
       if (ids.has(e.id)) { repetidos++; continue; }
       ids.add(e.id); nuevos.push(e);
     }
@@ -122,8 +138,44 @@
     const filas = []; for (const ci of st.catalogo) for (const l of lotes(st, ci.cod)) if (l.cant !== 0) filas.push([ci.cod, ci.desc, l.lote || '(sin lote)', l.venc, l.cant]);
     return csv(['Código', 'Descripción', 'Lote', 'Vencimiento', 'Saldo'], filas);
   }
+
+  /* ---- Parámetros (plantilla CSV) y pedidos ---- */
+  function csvParametros(st) {
+    return csv(['Código', 'Descripción', 'Ubicación', 'Unidad', 'Saldo inicial', 'Stock mínimo', 'Stock máximo', 'Consumo diario', 'Plazo (días)'],
+      st.catalogo.map(ci => { const c = st.cfg[ci.cod] || {}; const v = (x) => x == null ? '' : x; return [ci.cod, ci.desc, v(c.ubic), v(c.uni), v(c.ini), v(c.min), v(c.max), v(c.cons), v(c.plazo)]; }));
+  }
+  function leerParametros(texto, st) {
+    const errores = [], cambios = []; let sinCambio = 0;
+    const lineas = String(texto || '').replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+    if (lineas.length < 2) return { errores: ['El archivo está vacío o no tiene filas.'], cambios, sinCambio };
+    const sep = (lineas[0].match(/;/g) || []).length >= (lineas[0].match(/,/g) || []).length ? ';' : ',';
+    const partir = (l) => { const o = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === sep && !q) { o.push(cur); cur = ''; } else cur += ch; } o.push(cur); return o.map(x => x.trim()); };
+    const campo = { 'ubicación': 'ubic', 'ubicacion': 'ubic', 'unidad': 'uni', 'saldo inicial': 'ini', 'stock mínimo': 'min', 'stock minimo': 'min', 'stock máximo': 'max', 'stock maximo': 'max', 'consumo diario': 'cons', 'plazo (días)': 'plazo', 'plazo (dias)': 'plazo' };
+    const cab = partir(lineas[0]).map(x => x.toLowerCase()); const iCod = cab.indexOf('código') >= 0 ? cab.indexOf('código') : cab.indexOf('codigo');
+    if (iCod < 0) return { errores: ['Falta la columna «Código».'], cambios, sinCambio };
+    const cols = cab.map((h, i) => campo[h] ? { i, k: campo[h] } : null).filter(Boolean);
+    lineas.slice(1).forEach((l, n) => {
+      const f = partir(l), cod = f[iCod]; if (!cod) return;
+      const c = st.cfg[cod]; if (!c) { errores.push(`Fila ${n + 2}: el código ${cod} no está en el catálogo del piloto.`); return; }
+      const campos = {};
+      for (const { i, k } of cols) {
+        const raw = f[i]; if (raw === undefined || raw === '') continue;
+        const v = (k === 'ubic' || k === 'uni') ? raw : num(raw);
+        if (v === null || (typeof v === 'number' && v < 0)) { errores.push(`Fila ${n + 2} (${cod}): «${raw}» no es un valor válido para ${k}.`); continue; }
+        if (v !== c[k]) campos[k] = v;
+      }
+      if (Object.keys(campos).length) cambios.push({ cod, campos }); else sinCambio++;
+    });
+    return { errores, cambios, sinCambio };
+  }
+  function csvPedidos(st) {
+    const fmtF = (x) => String(x || '').replace('T', ' ');
+    return csv(['Tipo', 'Servicio', 'Llegó', 'Salió', 'Duración', 'Unidad', 'Fecha comprometida', 'A tiempo (semanal)', 'Nº ítems', 'Responsable', 'Observación'],
+      st.vivos.filter(e => e.tipo === 'Pedido').map(e => { const ms = Date.parse(e.fin) - Date.parse(e.ini), d = e.modal === 'Diario';
+        return [d ? 'Solicitud diaria' : 'Pedido semanal', e.serv, fmtF(e.ini), fmtF(e.fin), Number.isFinite(ms) ? (d ? Math.round(ms / 6e4) : Math.round(ms / 864e5 * 10) / 10) : '', d ? 'min' : 'días', e.comp || '', d ? '' : (e.comp ? (String(e.fin).slice(0, 10) <= e.comp ? 'Sí' : 'No') : ''), e.n == null ? '' : e.n, e.resp, e.obs]; }));
+  }
   const paquete = (eventos, dev, usuario) => JSON.stringify({ app: 'inventario-piloto-hcsba', v: 1, exportado: new Date().toISOString(), dispositivo: dev, usuario, eventos });
 
-  const api = { TIPOS_STOCK, TOL, META, DIAS_VENC, num, hoyISO, diasEntre, build, lotes, saldo, fefo, ultimoConteo, resultadoConteo, puntoReorden, estado, resumen, validar, fusionar, leerCodigo, textoEtiqueta, csvMovimientos, csvSaldo, csvLotes, paquete };
+  const api = { TIPOS_STOCK, TOL, META, DIAS_VENC, num, hoyISO, diasEntre, build, lotes, saldo, fefo, ultimoConteo, resultadoConteo, puntoReorden, estado, resumen, validar, fusionar, leerCodigo, textoEtiqueta, csvMovimientos, csvSaldo, csvLotes, csvParametros, leerParametros, csvPedidos, paquete };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);
